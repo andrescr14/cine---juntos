@@ -3,108 +3,193 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sala · Cine juntos</title>
+<title>Cine juntos</title>
 <style>
-  :root { --bg: #1c1526; --panel: #2a2037; --text: #f1e9f5; --muted: #a999b8; --lamp: #f2a541; color-scheme: dark; }
+  :root { --bg:#1c1526; --panel:#2a2037; --text:#f1e9f5; --muted:#a999b8; --lamp:#f2a541; color-scheme: dark; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 Georgia, 'Times New Roman', serif; }
-  main { max-width: 960px; margin: 0 auto; padding: 16px; }
-  a { color: var(--lamp); }
-  video { width: 100%; max-height: 70vh; background: #000; border-radius: 10px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
-  .bar .grow { flex: 1; min-width: 160px; }
-  .muted { color: var(--muted); font-size: .9rem; }
-  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; background: var(--lamp); color: #1c1526; }
-  button:focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px; }
-  #join { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; background: rgba(28,21,38,.96); text-align: center; padding: 24px; }
-  #join button { font-size: 1.1rem; padding: 12px 22px; }
-  #join[hidden] { display: none; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 Georgia, 'Times New Roman', serif; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  header { display: flex; gap: 10px; align-items: center; padding: 10px 14px; }
+  #title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #chip { font-size: .85rem; color: var(--muted); border: 1px solid #44385a; border-radius: 99px; padding: 3px 10px; white-space: nowrap; }
+  #chip.ok { color: var(--lamp); border-color: var(--lamp); }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 12px; cursor: pointer; background: var(--lamp); color: #1c1526; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px; }
+  #stage { position: relative; flex: 1; min-height: 0; background: #000; }
+  video { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #ctrl { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 28px 12px 12px; background: linear-gradient(transparent, rgba(0,0,0,.8)); transition: opacity .2s; }
+  #stage.hide #ctrl { opacity: 0; pointer-events: none; }
+  #ctrl button { background: transparent; color: #fff; padding: 8px; display: flex; }
+  #ctrl svg { width: 26px; height: 26px; fill: currentColor; }
+  #seek { flex: 1; min-width: 0; accent-color: var(--lamp); height: 28px; }
+  .t { font-size: .8rem; color: #ddd; font-variant-numeric: tabular-nums; }
+  #join { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 14px; align-items: center; justify-content: center; background: rgba(28,21,38,.97); text-align: center; padding: 24px; }
+  #join[hidden], #go[hidden] { display: none; }
+  #go { font-size: 1.1rem; padding: 12px 24px; }
 </style>
 </head>
 <body>
-<main>
-  <p><a href="/">← Biblioteca</a></p>
-  <video id="v" controls playsinline></video>
-  <div class="bar">
-    <div class="grow">
-      <div id="title"></div>
-      <div class="muted" id="viewers">Conectando…</div>
+<div id="app">
+  <header>
+    <div id="title">Cargando…</div>
+    <span id="chip">Sin conectar</span>
+    <button id="copy">Copiar link</button>
+  </header>
+  <div id="stage">
+    <video id="v" playsinline></video>
+    <div id="ctrl">
+      <button id="play" aria-label="Reproducir o pausar"></button>
+      <span class="t" id="cur">0:00</span>
+      <input id="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Barra de tiempo">
+      <span class="t" id="dur">0:00</span>
+      <button id="mute" aria-label="Silenciar o activar sonido"></button>
+      <button id="full" aria-label="Pantalla completa"></button>
     </div>
-    <button id="copy">Copiar link de la sala</button>
   </div>
-</main>
+</div>
 
 <div id="join">
-  <p>Cuando los dos estén listos, toca para entrar a la sala.</p>
-  <button id="go">Entrar a la sala</button>
+  <p id="joinText">Cargando sala…</p>
+  <button id="go" hidden>Entrar a la sala</button>
 </div>
 
 <script src="/socket.io/socket.io.js"></script>
 <script>
-const params = new URLSearchParams(location.search);
-const room = params.get('room');
-const movie = params.get('movie');
-const v = document.getElementById('v');
-const viewersEl = document.getElementById('viewers');
+(() => {
+  const $ = (s) => document.getElementById(s);
+  const v = $('v'), stage = $('stage'), seek = $('seek');
+  const id = new URLSearchParams(location.search).get('room');
 
-if (!room || !movie) location.href = '/';
+  const ICON = {
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>',
+    vol: '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>',
+    mute: '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.6 3 2.4-2.4-1.4-1.4-2.4 2.4-2.4-2.4-1.4 1.4 2.4 2.4-2.4 2.4 1.4 1.4 2.4-2.4 2.4 2.4 1.4-1.4z"/></svg>',
+    full: '<svg viewBox="0 0 24 24"><path d="M5 5h5v2H7v3H5zm9 0h5v5h-2V7h-3zM5 14h2v3h3v2H5zm12 0h2v5h-5v-2h3z"/></svg>'
+  };
+  $('full').innerHTML = ICON.full;
+  const fmt = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
+  };
 
-document.getElementById('title').textContent = movie;
-v.src = '/movies/' + encodeURIComponent(movie);
+  // ----- Estado compartido (lo que ambos deberían estar viendo) -----
+  let socket = null, joined = false;
+  let shared = { playing: false, time: 0, at: Date.now() };
+  let progSeekUntil = 0; // ignora el evento "seeked" provocado por nosotros mismos
+  let dragging = false;
+  const setShared = (playing, time) => { shared = { playing, time, at: Date.now() }; };
+  const sharedNow = () => (shared.playing ? shared.time + (Date.now() - shared.at) / 1000 : shared.time);
+  const emit = (action) => socket.emit('control', { action, time: v.currentTime });
+  const progSeek = (t) => { progSeekUntil = Date.now() + 3000; v.currentTime = t; };
 
-// Mientras aplicamos un cambio que vino del otro, ignoramos los eventos del video
-let applying = false;
-function applyRemote(fn) {
-  applying = true;
-  fn();
-  setTimeout(() => { applying = false; }, 600);
-}
+  function applyState({ playing, time }) {
+    setShared(playing, time);
+    if (Math.abs(v.currentTime - time) > 0.7) progSeek(time);
+    if (playing && v.paused) v.play().catch(() => {});
+    if (!playing && !v.paused) v.pause();
+  }
 
-const socket = io();
-
-function send(action) {
-  if (applying) return;
-  socket.emit('control', { action, time: v.currentTime });
-}
-
-v.addEventListener('play', () => send('play'));
-v.addEventListener('pause', () => send('pause'));
-v.addEventListener('seeked', () => send('seek'));
-
-socket.on('control', ({ action, time }) => {
-  applyRemote(() => {
-    if (Math.abs(v.currentTime - time) > 0.5) v.currentTime = time;
-    if (action === 'play') v.play().catch(() => {});
-    if (action === 'pause') v.pause();
+  // Acciones de esta persona -> se avisan a la otra
+  v.addEventListener('play', () => {
+    if (!joined || shared.playing) return;
+    setShared(true, v.currentTime);
+    emit('play');
   });
-});
-
-socket.on('state', ({ playing, time }) => {
-  applyRemote(() => {
-    v.currentTime = time;
-    if (playing) v.play().catch(() => {});
+  v.addEventListener('pause', () => {
+    if (!joined || !shared.playing) return;
+    setShared(false, v.currentTime);
+    emit('pause');
   });
-});
+  v.addEventListener('seeked', () => {
+    if (!joined) return;
+    if (Date.now() < progSeekUntil) { progSeekUntil = 0; return; }
+    setShared(shared.playing, v.currentTime);
+    emit('seek');
+  });
 
-socket.on('viewers', (n) => {
-  viewersEl.textContent = n > 1 ? 'Conectados: ' + n : 'Esperando a la otra persona…';
-});
+  // Corrige desfases cada 2 segundos
+  setInterval(() => {
+    if (!joined || v.seeking) return;
+    const exp = sharedNow();
+    if (shared.playing && Math.abs(v.currentTime - exp) > 2.5) progSeek(exp);
+    if (!shared.playing && !v.paused) v.pause();
+  }, 2000);
 
-socket.on('connect_error', () => {
-  viewersEl.textContent = 'No se pudo conectar. Recarga la página.';
-});
+  // ----- Controles -----
+  const syncPlayIcon = () => { $('play').innerHTML = v.paused ? ICON.play : ICON.pause; };
+  const syncMuteIcon = () => { $('mute').innerHTML = v.muted ? ICON.mute : ICON.vol; };
+  syncPlayIcon(); syncMuteIcon();
 
-// El clic evita el bloqueo de reproducción automática del navegador
-document.getElementById('go').onclick = () => {
-  document.getElementById('join').hidden = true;
-  socket.emit('join', room);
-};
+  $('play').onclick = () => (v.paused ? v.play().catch(() => {}) : v.pause());
+  $('mute').onclick = () => { v.muted = !v.muted; syncMuteIcon(); };
+  $('full').onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (stage.requestFullscreen) {
+        await stage.requestFullscreen();
+        try { await screen.orientation.lock('landscape'); } catch (e) {}
+      } else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+    } catch (e) {}
+  };
 
-document.getElementById('copy').onclick = async (e) => {
-  await navigator.clipboard.writeText(location.href);
-  e.target.textContent = 'Link copiado';
-  setTimeout(() => { e.target.textContent = 'Copiar link de la sala'; }, 2000);
-};
+  seek.addEventListener('input', () => { dragging = true; $('cur').textContent = fmt(seek.value); });
+  seek.addEventListener('change', () => { dragging = false; v.currentTime = Number(seek.value); });
+  v.addEventListener('timeupdate', () => {
+    if (dragging) return;
+    seek.value = v.currentTime;
+    $('cur').textContent = fmt(v.currentTime);
+  });
+  v.addEventListener('loadedmetadata', () => { seek.max = v.duration; $('dur').textContent = fmt(v.duration); });
+
+  let hideTimer;
+  function showControls() {
+    stage.classList.remove('hide');
+    clearTimeout(hideTimer);
+    if (!v.paused) hideTimer = setTimeout(() => stage.classList.add('hide'), 3000);
+  }
+  stage.addEventListener('pointerdown', showControls);
+  v.addEventListener('play', () => { syncPlayIcon(); showControls(); });
+  v.addEventListener('pause', () => { syncPlayIcon(); showControls(); });
+
+  $('copy').onclick = async (e) => {
+    try { await navigator.clipboard.writeText(location.href); e.target.textContent = 'Link copiado'; }
+    catch (err) { e.target.textContent = 'Copia el link de la barra'; }
+    setTimeout(() => { e.target.textContent = 'Copiar link'; }, 2000);
+  };
+
+  // ----- Entrar a la sala -----
+  const fail = (msg) => { $('joinText').textContent = msg; $('go').hidden = true; $('title').textContent = 'Sala no disponible'; };
+
+  if (!id) fail('Link inválido.');
+  else {
+    fetch('/api/room/' + encodeURIComponent(id))
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((info) => {
+        $('title').textContent = info.movie;
+        v.src = '/stream/' + encodeURIComponent(id);
+        $('joinText').textContent = 'Cuando los dos estén listos, toca para entrar.';
+        $('go').hidden = false;
+      })
+      .catch(() => fail('Esta sala ya no existe. Pide un link nuevo.'));
+  }
+
+  $('go').onclick = () => {
+    $('join').hidden = true;
+    joined = true;
+    socket = io();
+    socket.on('connect', () => socket.emit('join', id));
+    socket.on('state', applyState);
+    socket.on('viewers', (n) => {
+      $('chip').textContent = n > 1 ? 'Los dos conectados' : 'Esperando a tu pareja…';
+      $('chip').classList.toggle('ok', n > 1);
+    });
+    socket.on('no-room', () => { joined = false; $('join').hidden = false; fail('Esta sala ya no existe. Pide un link nuevo.'); });
+    socket.on('disconnect', () => { $('chip').textContent = 'Reconectando…'; $('chip').classList.remove('ok'); });
+  };
+})();
 </script>
 </body>
 </html>
