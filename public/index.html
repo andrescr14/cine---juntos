@@ -66,9 +66,15 @@ async function load() {
     mb.textContent = m.mb + ' MB';
     const watch = document.createElement('button');
     watch.textContent = 'Abrir sala';
-    watch.onclick = () => {
-      const room = Math.random().toString(36).slice(2, 10);
-      location.href = '/watch.html?room=' + room + '&movie=' + encodeURIComponent(m.name);
+    watch.onclick = async () => {
+      const res = await fetch('/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ movie: m.name }),
+      });
+      if (!res.ok) { msg.textContent = 'No se pudo abrir la sala. Recarga la página.'; return; }
+      const { room } = await res.json();
+      location.href = '/watch.html?room=' + room;
     };
     const del = document.createElement('button');
     del.textContent = 'Borrar';
