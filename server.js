@@ -2,12 +2,14 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const multer = require('multer');
 const { Server } = require('socket.io');
 
 const PORT = process.env.PORT || 3000;
 const PASSWORD = process.env.PASSWORD || 'cambia-esto';
 const MOVIES_DIR = path.join(__dirname, 'movies');
+const PUBLIC_DIR = path.join(__dirname, 'public');
 const ALLOWED = ['.mp4', '.m4v', '.webm'];
 
 fs.mkdirSync(MOVIES_DIR, { recursive: true });
@@ -16,39 +18,48 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
-// ---------- Contraseña (el navegador la pide una vez) ----------
-function passwordOk(header) {
-  const [type, b64] = (header || '').split(' ');
-  if (type !== 'Basic' || !b64) return false;
-  const given = Buffer.from(b64, 'base64').toString().split(':').slice(1).join(':');
-  return given === PASSWORD;
-}
+// Salas en memoria: id -> { movie, playing, time, at }
+const rooms = new Map();
+const expectedTime = (r) => (r.playing ? r.time + (Date.now() - r.at) / 1000 : r.time);
 
-app.use((req, res, next) => {
-  if (passwordOk(req.headers.authorization)) return next();
+// Contraseña: solo protege la biblioteca (subir, borrar, crear salas)
+function auth(req, res, next) {
+  const [type, b64] = (req.headers.authorization || '').split(' ');
+  if (type === 'Basic' && b64) {
+    const given = Buffer.from(b64, 'base64').toString().split(':').slice(1).join(':');
+    if (given === PASSWORD) return next();
+  }
   res.set('WWW-Authenticate', 'Basic realm="Cine juntos"');
   res.status(401).send('Necesitas la contraseña');
+}
+
+// ---------- Parte pública: quien tenga el link de la sala puede ver ----------
+app.get('/api/room/:id', (req, res) => {
+  const r = rooms.get(req.params.id);
+  if (!r) return res.status(404).json({ error: 'Sala no encontrada' });
+  res.json({ movie: r.movie });
 });
 
-io.use((socket, next) => {
-  if (passwordOk(socket.handshake.headers.authorization)) return next();
-  next(new Error('no autorizado'));
+// sendFile soporta "range requests" (necesario para adelantar y atrasar)
+app.get('/stream/:id', (req, res) => {
+  const r = rooms.get(req.params.id);
+  if (!r) return res.status(404).end();
+  res.sendFile(path.join(MOVIES_DIR, r.movie), (err) => {
+    if (err && !res.headersSent) res.status(404).end();
+  });
 });
 
-// ---------- Biblioteca ----------
+// ---------- Parte privada: biblioteca ----------
+app.get(['/', '/index.html'], auth, (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
+app.use('/api', auth);
+
 const storage = multer.diskStorage({
   destination: MOVIES_DIR,
-  filename: (req, file, cb) => {
-    const clean = path.basename(file.originalname).replace(/[^\w.\- ]/g, '_');
-    cb(null, clean);
-  },
+  filename: (req, file, cb) => cb(null, path.basename(file.originalname).replace(/[^\w.\- ]/g, '_')),
 });
 const upload = multer({
   storage,
-  fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    cb(null, ALLOWED.includes(ext));
-  },
+  fileFilter: (req, file, cb) => cb(null, ALLOWED.includes(path.extname(file.originalname).toLowerCase())),
 });
 
 app.get('/api/movies', (req, res) => {
@@ -65,52 +76,59 @@ app.post('/api/upload', upload.single('movie'), (req, res) => {
 });
 
 app.delete('/api/movies/:name', (req, res) => {
-  const file = path.join(MOVIES_DIR, path.basename(req.params.name));
+  const name = path.basename(req.params.name);
+  const file = path.join(MOVIES_DIR, name);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'No existe' });
   fs.unlinkSync(file);
+  for (const [id, r] of rooms) if (r.movie === name) rooms.delete(id);
   res.json({ ok: true });
 });
 
-// express.static ya soporta "range requests" (necesario para adelantar/atrasar)
-app.use('/movies', express.static(MOVIES_DIR));
-app.use(express.static(path.join(__dirname, 'public')));
+app.post('/api/rooms', express.json(), (req, res) => {
+  const movie = path.basename(String((req.body && req.body.movie) || ''));
+  if (!movie || !fs.existsSync(path.join(MOVIES_DIR, movie))) {
+    return res.status(404).json({ error: 'Esa película no existe' });
+  }
+  const id = crypto.randomBytes(9).toString('base64url');
+  rooms.set(id, { movie, playing: false, time: 0, at: Date.now() });
+  res.json({ room: id });
+});
+
+app.use(express.static(PUBLIC_DIR, { index: false }));
 
 // ---------- Sincronización ----------
-// Estado por sala: { playing, time, at }
-const rooms = new Map();
-
-function currentState(room) {
-  const s = rooms.get(room);
-  if (!s) return { playing: false, time: 0 };
-  const time = s.playing ? s.time + (Date.now() - s.at) / 1000 : s.time;
-  return { playing: s.playing, time };
-}
-
 io.on('connection', (socket) => {
-  socket.on('join', (room) => {
-    socket.join(room);
-    socket.data.room = room;
-    socket.emit('state', currentState(room));
-    io.to(room).emit('viewers', io.sockets.adapter.rooms.get(room)?.size || 1);
+  const count = (id) => io.sockets.adapter.rooms.get(id)?.size || 0;
+
+  socket.on('join', (id) => {
+    const r = rooms.get(id);
+    if (!r) return socket.emit('no-room');
+    socket.join(id);
+    socket.data.room = id;
+    socket.emit('state', { playing: r.playing, time: expectedTime(r) });
+    io.to(id).emit('viewers', count(id));
   });
 
   // action: 'play' | 'pause' | 'seek'
-  socket.on('control', ({ action, time }) => {
-    const room = socket.data.room;
-    if (!room) return;
-    const prev = currentState(room);
-    const playing = action === 'play' ? true : action === 'pause' ? false : prev.playing;
-    rooms.set(room, { playing, time, at: Date.now() });
-    socket.to(room).emit('control', { action, time });
+  socket.on('control', ({ action, time } = {}) => {
+    const id = socket.data.room;
+    const r = rooms.get(id);
+    if (!r || typeof time !== 'number' || !isFinite(time)) return;
+    if (action === 'play') r.playing = true;
+    else if (action === 'pause') r.playing = false;
+    else if (action !== 'seek') return;
+    r.time = Math.max(0, time);
+    r.at = Date.now();
+    socket.to(id).emit('state', { playing: r.playing, time: r.time });
   });
 
   socket.on('disconnect', () => {
-    const room = socket.data.room;
-    if (room) io.to(room).emit('viewers', io.sockets.adapter.rooms.get(room)?.size || 0);
+    const id = socket.data.room;
+    if (id) io.to(id).emit('viewers', count(id));
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`Cine juntos en http://localhost:${PORT}`);
+  console.log('Cine juntos en http://localhost:' + PORT);
   if (PASSWORD === 'cambia-esto') console.log('Aviso: cambia la contraseña con la variable PASSWORD');
 });
