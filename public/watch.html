@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sala · Cine juntos</title>
+<style>
+  :root { --bg: #1c1526; --panel: #2a2037; --text: #f1e9f5; --muted: #a999b8; --lamp: #f2a541; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 Georgia, 'Times New Roman', serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; }
+  a { color: var(--lamp); }
+  video { width: 100%; max-height: 70vh; background: #000; border-radius: 10px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+  .bar .grow { flex: 1; min-width: 160px; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; background: var(--lamp); color: #1c1526; }
+  button:focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px; }
+  #join { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; background: rgba(28,21,38,.96); text-align: center; padding: 24px; }
+  #join button { font-size: 1.1rem; padding: 12px 22px; }
+  #join[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <p><a href="/">← Biblioteca</a></p>
+  <video id="v" controls playsinline></video>
+  <div class="bar">
+    <div class="grow">
+      <div id="title"></div>
+      <div class="muted" id="viewers">Conectando…</div>
+    </div>
+    <button id="copy">Copiar link de la sala</button>
+  </div>
+</main>
+
+<div id="join">
+  <p>Cuando los dos estén listos, toca para entrar a la sala.</p>
+  <button id="go">Entrar a la sala</button>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const params = new URLSearchParams(location.search);
+const room = params.get('room');
+const movie = params.get('movie');
+const v = document.getElementById('v');
+const viewersEl = document.getElementById('viewers');
+
+if (!room || !movie) location.href = '/';
+
+document.getElementById('title').textContent = movie;
+v.src = '/movies/' + encodeURIComponent(movie);
+
+// Mientras aplicamos un cambio que vino del otro, ignoramos los eventos del video
+let applying = false;
+function applyRemote(fn) {
+  applying = true;
+  fn();
+  setTimeout(() => { applying = false; }, 600);
+}
+
+const socket = io();
+
+function send(action) {
+  if (applying) return;
+  socket.emit('control', { action, time: v.currentTime });
+}
+
+v.addEventListener('play', () => send('play'));
+v.addEventListener('pause', () => send('pause'));
+v.addEventListener('seeked', () => send('seek'));
+
+socket.on('control', ({ action, time }) => {
+  applyRemote(() => {
+    if (Math.abs(v.currentTime - time) > 0.5) v.currentTime = time;
+    if (action === 'play') v.play().catch(() => {});
+    if (action === 'pause') v.pause();
+  });
+});
+
+socket.on('state', ({ playing, time }) => {
+  applyRemote(() => {
+    v.currentTime = time;
+    if (playing) v.play().catch(() => {});
+  });
+});
+
+socket.on('viewers', (n) => {
+  viewersEl.textContent = n > 1 ? 'Conectados: ' + n : 'Esperando a la otra persona…';
+});
+
+socket.on('connect_error', () => {
+  viewersEl.textContent = 'No se pudo conectar. Recarga la página.';
+});
+
+// El clic evita el bloqueo de reproducción automática del navegador
+document.getElementById('go').onclick = () => {
+  document.getElementById('join').hidden = true;
+  socket.emit('join', room);
+};
+
+document.getElementById('copy').onclick = async (e) => {
+  await navigator.clipboard.writeText(location.href);
+  e.target.textContent = 'Link copiado';
+  setTimeout(() => { e.target.textContent = 'Copiar link de la sala'; }, 2000);
+};
+</script>
+</body>
+</html>
