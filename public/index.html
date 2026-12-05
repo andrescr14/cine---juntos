@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cine juntos</title>
+<style>
+  :root {
+    --bg: #1c1526; --panel: #2a2037; --text: #f1e9f5; --muted: #a999b8;
+    --lamp: #f2a541; --danger: #e5646e;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 Georgia, 'Times New Roman', serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 2rem; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 24px; }
+  .upload { background: var(--panel); border: 1px dashed var(--muted); border-radius: 10px; padding: 16px; margin-bottom: 24px; }
+  .upload label { display: block; margin-bottom: 8px; }
+  progress { width: 100%; margin-top: 10px; display: none; accent-color: var(--lamp); }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; background: var(--lamp); color: #1c1526; }
+  button.ghost { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid #3a2f49; }
+  li .name { flex: 1; overflow-wrap: anywhere; }
+  li .mb { color: var(--muted); font-size: .85rem; }
+  .empty { color: var(--muted); padding: 16px 0; }
+  #msg { color: var(--danger); min-height: 1.5em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cine juntos</h1>
+  <p class="sub">Sube una película, abre una sala y manda el link.</p>
+
+  <div class="upload">
+    <label for="file">Agregar película (MP4 o WebM)</label>
+    <input id="file" type="file" accept=".mp4,.m4v,.webm,video/mp4,video/webm">
+    <progress id="bar" max="100" value="0"></progress>
+    <div id="msg" role="status"></div>
+  </div>
+
+  <ul id="list"></ul>
+</main>
+
+<script>
+const list = document.getElementById('list');
+const msg = document.getElementById('msg');
+const bar = document.getElementById('bar');
+
+async function load() {
+  const movies = await (await fetch('/api/movies')).json();
+  list.innerHTML = '';
+  if (!movies.length) {
+    list.innerHTML = '<li class="empty">Todavía no hay películas. Sube la primera.</li>';
+    return;
+  }
+  for (const m of movies) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = m.name;
+    const mb = document.createElement('span');
+    mb.className = 'mb';
+    mb.textContent = m.mb + ' MB';
+    const watch = document.createElement('button');
+    watch.textContent = 'Abrir sala';
+    watch.onclick = () => {
+      const room = Math.random().toString(36).slice(2, 10);
+      location.href = '/watch.html?room=' + room + '&movie=' + encodeURIComponent(m.name);
+    };
+    const del = document.createElement('button');
+    del.textContent = 'Borrar';
+    del.className = 'ghost';
+    del.onclick = async () => {
+      if (!confirm('¿Borrar "' + m.name + '"?')) return;
+      await fetch('/api/movies/' + encodeURIComponent(m.name), { method: 'DELETE' });
+      load();
+    };
+    li.append(name, mb, watch, del);
+    list.append(li);
+  }
+}
+
+document.getElementById('file').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  msg.textContent = '';
+  const data = new FormData();
+  data.append('movie', file);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/upload');
+  bar.style.display = 'block';
+  xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) bar.value = (ev.loaded / ev.total) * 100; };
+  xhr.onload = () => {
+    bar.style.display = 'none';
+    bar.value = 0;
+    e.target.value = '';
+    if (xhr.status === 200) load();
+    else msg.textContent = (JSON.parse(xhr.responseText).error) || 'No se pudo subir.';
+  };
+  xhr.onerror = () => { bar.style.display = 'none'; msg.textContent = 'Falló la subida. Revisa tu conexión.'; };
+  xhr.send(data);
+});
+
+load();
+</script>
+</body>
+</html>
